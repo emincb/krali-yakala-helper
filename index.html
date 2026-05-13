@@ -1,0 +1,960 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<title>Kralı Yakala Helper — value distribution</title>
+<style>
+  * { box-sizing: border-box; }
+  body {
+    font-family: ui-monospace, "SF Mono", Menlo, monospace;
+    background: #0d1117;
+    color: #e6edf3;
+    padding: 20px;
+    max-width: 880px;
+    margin: 0 auto;
+    line-height: 1.4;
+  }
+  h1 { font-size: 18px; margin: 0 0 14px; }
+  .stats {
+    background: #161b22;
+    padding: 10px 16px;
+    border-radius: 6px;
+    margin-bottom: 14px;
+    font-size: 13px;
+    display: flex;
+    gap: 18px;
+    flex-wrap: wrap;
+  }
+  .tier-bronze { color: #cd7f32; font-weight: bold; }
+  .tier-silver { color: #c0c0c0; font-weight: bold; }
+  .tier-golden { color: #ffd700; font-weight: bold; }
+
+  .panel-label { font-size: 11px; text-transform: uppercase; color: #8b949e; margin-bottom: 6px; letter-spacing: 0.5px; }
+
+  .hand { display: flex; gap: 4px; margin-bottom: 18px; flex-wrap: wrap; }
+  .hand-card {
+    width: 44px; height: 60px;
+    background: #21262d; color: #e6edf3;
+    display: flex; align-items: center; justify-content: center;
+    font-size: 22px; font-weight: bold;
+    cursor: pointer;
+    border-radius: 6px;
+    border: 2px solid transparent;
+    transition: all 0.15s;
+    user-select: none;
+  }
+  .hand-card:hover:not(.used) { background: #30363d; }
+  .hand-card.active { background: #1f6feb; border-color: #58a6ff; color: #fff; }
+  .hand-card.used {
+    background: #0d1117; color: #30363d;
+    cursor: default; text-decoration: line-through;
+  }
+
+  .controls {
+    display: flex; gap: 8px; margin-bottom: 14px;
+    flex-wrap: wrap;
+  }
+  .board {
+    display: grid;
+    grid-template-columns: repeat(5, 100px);
+    gap: 6px;
+    margin-bottom: 18px;
+  }
+  .cell {
+    width: 100px; height: 100px;
+    background: #21262d; color: #e6edf3;
+    display: flex; flex-direction: column;
+    cursor: pointer;
+    border-radius: 6px;
+    border: 2px solid transparent;
+    position: relative;
+    transition: all 0.15s;
+    user-select: none;
+    overflow: hidden;
+  }
+  .cell:hover:not(.captured) { background: #30363d; }
+
+  /* Unknown variants */
+  .cell.unknown { background: #14366e; color: #c1d8ee; }   /* POSSIBLE-5 (P(5) > 0) — dark blue */
+  .cell.unknown.safe {                                      /* SAFE (P(5) = 0) — light green */
+    background: #4ec077; border-color: #2ea043;
+    color: #06200d;
+  }
+  .cell.unknown.must5 {                                     /* MUST5 (P(5) = 1) — red */
+    background: #9a1f1f; border-color: #ff4040;
+    box-shadow: 0 0 10px rgba(255, 64, 64, 0.55);
+    color: #ffe0e0;
+  }
+  .cell.unknown.candidate {                                 /* "≥1 of these is a 5" group */
+    border-color: #ffb86b;
+    box-shadow: 0 0 8px rgba(255, 184, 107, 0.55);
+  }
+
+  /* Revealed / Captured: big numeric value, no distribution */
+  .cell.revealed { background: #2d2d2d; }
+  .cell.revealed.has5n { border-color: #ff4040; }
+  .cell.revealed.no5n { border-color: #2ea043; }
+  .cell.captured {
+    background: #0d3a1a; color: #5ed380;
+    cursor: default; opacity: 0.55;
+    text-decoration: line-through;
+  }
+  .cell .main-val {
+    flex: 1;
+    display: flex; align-items: center; justify-content: center;
+    font-size: 30px; font-weight: bold;
+  }
+  /* Active-card outcome highlight on revealed cells. Stacks ON TOP of the
+     has5n/no5n border so you still see the deduction marker. */
+  .cell.revealed.can-win {
+    background: #1e4d2a;
+    box-shadow: 0 0 14px rgba(94, 211, 128, 0.7), inset 0 0 0 3px #5ed380;
+  }
+  .cell.revealed.can-win .main-val { color: #cfffd6; }
+  .cell.revealed.can-win-king {
+    background: #6a4d10;
+    box-shadow: 0 0 18px rgba(255, 215, 0, 0.85), inset 0 0 0 3px #ffd700;
+  }
+  .cell.revealed.can-win-king .main-val { color: #fff7c2; }
+  .cell.revealed.can-tie {
+    background: #3a3a18;
+    box-shadow: 0 0 10px rgba(255, 235, 135, 0.55), inset 0 0 0 2px #ffeb87;
+  }
+  .cell.revealed.can-tie .main-val { color: #fff2b0; }
+  .cell.revealed.can-lose { opacity: 0.45; }
+  /* Trap risk badge on a winnable face-up cell when active = 5 */
+  .cell .trap-badge {
+    position: absolute;
+    top: 2px; right: 4px;
+    font-size: 9px;
+    font-weight: bold;
+    padding: 1px 4px;
+    border-radius: 3px;
+    background: rgba(0,0,0,0.55);
+    z-index: 3;
+  }
+  .cell .trap-badge.danger { color: #ff8a8a; }
+  .cell .trap-badge.safe { color: #5ed380; }
+
+  /* Coordinate label */
+  .cell .coord {
+    position: absolute;
+    top: 3px; left: 5px;
+    font-size: 9px;
+    color: #6c757e;
+    font-weight: normal;
+    z-index: 2;
+  }
+
+  /* Distribution display for unknown cells */
+  .cell.unknown .dist {
+    display: flex; flex-direction: column;
+    width: 100%;
+    padding: 14px 6px 4px;
+    font-size: 10px;
+    line-height: 1.18;
+    font-weight: normal;
+  }
+  .cell.unknown .dist-row {
+    display: flex; justify-content: space-between;
+    padding: 0 3px;
+  }
+  .cell.unknown .dist-row .v { font-weight: bold; }
+  .cell.unknown .dist-row.zero { color: #2d3a48; }
+  .cell.unknown .dist-row.is5 { color: #ff8a8a; }
+  .cell.unknown .dist-row.isK { color: #ffcc66; }
+  .cell.unknown .dist-row.top { color: #ffeb87; font-weight: bold; }
+  .cell.unknown .dist-row.is5.top { color: #ffb0b0; }
+  .cell.unknown .dist-row.zero.is5,
+  .cell.unknown .dist-row.zero.isK { color: #3a2424; }
+
+  .cell.unknown.safe .dist-row { color: #06200d; }
+  .cell.unknown.safe .dist-row.zero { color: #6da882; }
+  .cell.unknown.safe .dist-row.top { color: #001505; font-weight: bold; }
+  .cell.unknown.safe .dist-row.is5 { color: #6da882; }
+  .cell.unknown.safe .dist-row.isK { color: #5a3c08; }
+
+  /* MUST5: a single big "5" instead of the distribution */
+  .cell.unknown.must5 .must5-big {
+    flex: 1;
+    display: flex; align-items: center; justify-content: center;
+    font-size: 48px;
+    font-weight: bold;
+    color: #fff;
+    text-shadow: 0 0 10px rgba(255, 200, 200, 0.8);
+    letter-spacing: -2px;
+  }
+
+  /* Has-5N marker on revealed cells */
+  .cell .has5n-mark {
+    position: absolute;
+    bottom: 2px; right: 5px;
+    font-size: 14px;
+    font-weight: bold;
+  }
+  .cell.revealed.has5n .has5n-mark { color: #ff6b6b; }
+  .cell.revealed.no5n .has5n-mark { color: #5ed380; }
+
+  button {
+    padding: 8px 14px;
+    background: #21262d; color: #e6edf3;
+    border: 1px solid #30363d;
+    border-radius: 6px;
+    cursor: pointer;
+    font-family: inherit;
+    font-size: 13px;
+  }
+  button:hover { background: #30363d; }
+  button.danger { background: #6e2c2c; border-color: #f85149; }
+  button.danger:hover { background: #8b3333; }
+
+  .reco-text {
+    background: #161b22;
+    padding: 10px 14px;
+    border-radius: 6px;
+    margin-bottom: 14px;
+    font-size: 13px;
+    border-left: 3px solid #58a6ff;
+    min-height: 36px;
+  }
+
+  .legend {
+    background: #161b22;
+    padding: 10px 14px;
+    border-radius: 6px;
+    font-size: 11px;
+    line-height: 1.9;
+    margin-bottom: 14px;
+  }
+  .legend .swatch {
+    display: inline-block;
+    width: 11px; height: 11px;
+    border-radius: 2px;
+    margin-right: 6px;
+    vertical-align: middle;
+  }
+
+  .picker-overlay {
+    position: fixed; inset: 0;
+    background: rgba(0,0,0,0.75);
+    display: none;
+    align-items: center; justify-content: center;
+    z-index: 100;
+  }
+  .picker-overlay.visible { display: flex; }
+  .picker {
+    background: #161b22;
+    padding: 24px;
+    border-radius: 8px;
+    border: 1px solid #30363d;
+    text-align: center;
+    max-width: 480px;
+  }
+  .picker h3 { margin: 0 0 12px; font-size: 14px; }
+  .picker .row { display: flex; gap: 6px; justify-content: center; margin-bottom: 14px; }
+  .picker-btn {
+    width: 52px; height: 64px;
+    font-size: 22px; font-weight: bold;
+    background: #21262d;
+    color: #e6edf3;
+    border: 1px solid #30363d;
+    border-radius: 6px;
+    cursor: pointer;
+  }
+  .picker-btn:hover { background: #30363d; }
+  .picker-btn.selected { background: #1f6feb; border-color: #58a6ff; }
+  .picker .label { font-size: 12px; color: #8b949e; margin-bottom: 6px; }
+
+  .config {
+    background: #161b22;
+    padding: 10px 14px;
+    border-radius: 6px;
+    font-size: 12px;
+    margin-bottom: 14px;
+  }
+  .config input {
+    width: 38px;
+    background: #0d1117; color: #e6edf3;
+    border: 1px solid #30363d;
+    border-radius: 3px;
+    padding: 2px 4px;
+    font-family: inherit;
+  }
+  .config label { margin-right: 8px; }
+  .config small { color: #8b949e; }
+
+  .warn {
+    background: #4a1a1a;
+    border-left: 3px solid #f85149;
+    padding: 8px 14px;
+    border-radius: 6px;
+    margin-bottom: 14px;
+    font-size: 12px;
+    display: none;
+  }
+  .warn.visible { display: block; }
+</style>
+</head>
+<body>
+<h1>Kralı Yakala Helper — engine: <span id="engineVer" style="color:#5ed380">…</span></h1>
+
+<div class="stats">
+  <div>Score: <span id="score">0</span></div>
+  <div>Tier: <span id="tier" class="tier-bronze">Bronze (0)</span></div>
+  <div>Remaining: <span id="remaining">—</span></div>
+  <div>Hidden 5s: <span id="hidden5">—</span></div>
+  <div>Valid placements: <span id="placements">—</span></div>
+</div>
+
+<div class="warn" id="warnBox"></div>
+
+<div class="reco-text" id="reco">Click your active hand card, then click a board cell to flip.</div>
+
+<div class="panel-label">Active 5-constraints (from has-5-neighbor reveals)</div>
+<div id="constraintList" style="background:#161b22; padding:8px 14px; border-radius:6px; margin-bottom:14px; font-size:12px; min-height:30px; color:#8b949e;">None yet.</div>
+
+<div class="panel-label">Your hand (lowest first)</div>
+<div class="hand" id="hand"></div>
+
+<div class="panel-label">Board — click an unknown to flip, click a revealed cell to capture. Each face-down cell shows P(value).</div>
+<div class="board" id="board"></div>
+
+<div class="controls">
+  <button onclick="undoLastAction()">↶ Undo last action</button>
+  <button onclick="report5Trap()">⚠ Log 5-trap</button>
+  <button class="danger" onclick="resetGame()">Reset</button>
+</div>
+
+<div class="legend">
+  <div><span class="swatch" style="background:#14366e"></span><strong>Possible 5</strong> (dark blue → magenta as P(5) rises) — heatmap on P(5)</div>
+  <div><span class="swatch" style="background:#14366e;border:2px solid #ffb86b"></span><strong>Constraint candidate</strong> (orange border) — “≥ 1 of this group is a 5” from a has-5-neighbor reveal</div>
+  <div><span class="swatch" style="background:#4ec077"></span><strong>SAFE / cleared</strong> (light green) — proven not a 5 (P(5) = 0)</div>
+  <div><span class="swatch" style="background:#9a1f1f"></span><strong>MUST5</strong> (red, big “5”) — proven to be a 5 (P(5) = 100%)</div>
+  <div><span class="swatch" style="background:#2d2d2d;border:2px solid #ff4040"></span>Revealed with <strong>has-5-neighbor</strong> (red border + ⚠)</div>
+  <div><span class="swatch" style="background:#2d2d2d;border:2px solid #2ea043"></span>Revealed with <strong>no-5-neighbor</strong> (green border + ✓)</div>
+  <div><span class="swatch" style="background:#1e4d2a"></span><strong>Capture target</strong> (green glow) — active hand card WINS this revealed cell</div>
+  <div><span class="swatch" style="background:#6a4d10"></span><strong>K capture</strong> (gold glow) — K vs K, ends the game with +100</div>
+  <div><span class="swatch" style="background:#3a3a18"></span><strong>Tie</strong> (yellow glow) — active card matches, +points but chain ends</div>
+  <div><span class="swatch" style="background:#2d2d2d;opacity:0.45"></span><strong>Can't beat</strong> (dimmed) — active card loses to this revealed cell</div>
+  <div>⚠ X% / ✓ badge — when active = 5, trap risk on a winnable face-up target</div>
+  <div><span class="swatch" style="background:#0d3a1a"></span>Captured</div>
+</div>
+
+<div class="config">
+  <strong>Board distribution (25 cells total):</strong>
+  <label>1: <input type="number" id="c1" value="7" min="0" max="25"></label>
+  <label>2: <input type="number" id="c2" value="4" min="0" max="25"></label>
+  <label>3: <input type="number" id="c3" value="5" min="0" max="25"></label>
+  <label>4: <input type="number" id="c4" value="5" min="0" max="25"></label>
+  <label>5: <input type="number" id="c5" value="3" min="0" max="25"></label>
+  <label>K: <input type="number" id="cK" value="1" min="0" max="25"></label>
+  <button onclick="applyConfig()">Apply &amp; reset</button>
+  <div><small>Default 7·4·5·5·3 + 1K = 25. Hand: 5×1, 2×2, 2×3, 1×4, 1×5, 1×K (12 total, lowest first).</small></div>
+</div>
+
+<!-- Picker (handles both flips and captures, conditional fields) -->
+<div class="picker-overlay" id="pickerOverlay">
+  <div class="picker">
+    <h3 id="pickerTitle">Flip result</h3>
+    <div class="label" id="valueLabel">Value revealed?</div>
+    <div class="row" id="valueRow">
+      <button class="picker-btn" data-v="1" onclick="pickV(1)">1</button>
+      <button class="picker-btn" data-v="2" onclick="pickV(2)">2</button>
+      <button class="picker-btn" data-v="3" onclick="pickV(3)">3</button>
+      <button class="picker-btn" data-v="4" onclick="pickV(4)">4</button>
+      <button class="picker-btn" data-v="5" onclick="pickV(5)">5</button>
+      <button class="picker-btn" data-v="K" onclick="pickV('K')">K</button>
+    </div>
+    <div class="label" id="has5nLabel">Did the game indicate a 5-neighbor?</div>
+    <div class="row" id="has5nRow">
+      <button class="picker-btn" data-n="yes" onclick="pickN(true)">⚠ Yes</button>
+      <button class="picker-btn" data-n="no" onclick="pickN(false)">✓ No</button>
+    </div>
+    <div class="label" id="trapLabel" style="display:none; color:#ff8a8a;">⚠ Active card is 5 — did your 5 get captured by a hidden adjacent 5 (5-trap)?</div>
+    <div class="row" id="trapRow" style="display:none;">
+      <button class="picker-btn" data-t="yes" onclick="pickT(true)">⚠ Yes (trap fired, 5 gone)</button>
+      <button class="picker-btn" data-t="no" onclick="pickT(false)">✓ No (5 survives)</button>
+    </div>
+    <div style="margin-top:14px;">
+      <button onclick="confirmPick()" style="background:#238636; border-color:#2ea043;">Confirm</button>
+      <button onclick="cancelPick()">Cancel</button>
+    </div>
+  </div>
+</div>
+
+<script src="krali-yakala-engine.js"></script>
+<script>
+// Kralı Yakala helper UI — value distribution edition.
+// The engine never recommends a move. The UI displays:
+//   - per-cell P(value=v) for v in {1,2,3,4,5,K} on every face-down cell
+//   - active 5-constraints (which face-down sets must contain at least one 5)
+//   - SAFE / MUST5 highlights from the CSP
+// The player reads the numbers and decides.
+
+const E = KraliYakalaEngine;
+const EXPECTED_VERSION = 'v9-distribution-only';
+const HAND_TEMPLATE = [1,1,1,1,1, 2,2, 3,3, 4, 5, 'K'];
+
+let state;
+let pendingIdx = null;
+let pendingMode = 'flip';
+let pendingValue = null;
+let pendingHas5N = null;
+let pendingTrap = null;
+let lastValidPlacementsCount = 0;
+let snapshotStack = [];
+
+function snapshotState() {
+  if (!state) return null;
+  return {
+    W: state.W, H: state.H,
+    cardCounts: Object.assign({}, state.cardCounts),
+    board: state.board.map(c => Object.assign({}, c)),
+    hand: state.hand.map(c => Object.assign({}, c)),
+    activeIdx: state.activeIdx,
+    score: state.score,
+    gameOver: state.gameOver,
+    endReason: state.endReason,
+    awardedRows: new Set(state.awardedRows),
+    trappedFives: state.trappedFives || 0,
+  };
+}
+function pushSnapshot() {
+  const snap = snapshotState();
+  if (snap) {
+    snapshotStack.push(snap);
+    if (snapshotStack.length > 100) snapshotStack.shift();
+  }
+}
+function undoLastAction() {
+  if (snapshotStack.length === 0) {
+    setReco('Nothing to undo.');
+    return;
+  }
+  state = snapshotStack.pop();
+  pendingIdx = null;
+  pendingValue = null;
+  pendingHas5N = null;
+  pendingTrap = null;
+  doDeduction();
+  render();
+  setReco('Undone last action.');
+}
+
+function setReco(m) { document.getElementById('reco').textContent = m; }
+function setWarn(m) {
+  const w = document.getElementById('warnBox');
+  if (m) { w.textContent = m; w.classList.add('visible'); }
+  else { w.textContent = ''; w.classList.remove('visible'); }
+}
+function rcLabel(idx) { return E.idxToLabel(idx, state.W); }
+function activeCard() { return state.hand[state.activeIdx]; }
+function tierFor(s) {
+  if (s >= 550) return {name:'Golden', cls:'tier-golden'};
+  if (s >= 400) return {name:'Silver', cls:'tier-silver'};
+  return {name:'Bronze', cls:'tier-bronze'};
+}
+
+function getConfigCardCounts() {
+  return {
+    1: parseInt(document.getElementById('c1').value) || 0,
+    2: parseInt(document.getElementById('c2').value) || 0,
+    3: parseInt(document.getElementById('c3').value) || 0,
+    4: parseInt(document.getElementById('c4').value) || 0,
+    5: parseInt(document.getElementById('c5').value) || 0,
+    'K': parseInt(document.getElementById('cK').value) || 0,
+  };
+}
+
+function doDeduction() {
+  const r = E.runDeductions(state);
+  lastValidPlacementsCount = r.validPlacements;
+  if (r.warning) setWarn(r.warning);
+  else setWarn('');
+}
+
+function setRecoForOutcome(outcome, handVal, idx, boardVal, bonusRows) {
+  let m;
+  if (outcome === 'win-king') {
+    m = `🏆 ${handVal} caught the K → +100. GAME OVER. Final: ${state.score} (${tierFor(state.score).name}).`;
+  } else if (outcome === 'win') {
+    m = `✅ ${handVal} beats ${boardVal} at ${rcLabel(idx)} → +${E.pointsFor(boardVal)}. Chain continues — keep your ${handVal}.`;
+  } else if (outcome === '5-trap') {
+    m = `⚠ 5-TRAP at ${rcLabel(idx)}: hidden adjacent 5 captured your 5. **No points scored**, your 5 is gone, cell stays revealed (${boardVal}). One hidden 5 also removed from the board.`;
+  } else if (outcome === 'tie') {
+    m = `🤝 ${handVal} ties ${boardVal} → +${E.pointsFor(boardVal)}. Turn ends.`;
+  } else {
+    m = `❌ ${handVal} loses to ${boardVal} at ${rcLabel(idx)}. Turn ends. (${boardVal} now visible.)`;
+  }
+  if (bonusRows && bonusRows.length > 0) {
+    m += ' ' + bonusRows.map(r => `+10 row ${r+1} bonus!`).join(' ');
+  }
+  setReco(m);
+}
+
+function resetGame() {
+  state = E.createState({
+    W: 5, H: 5,
+    cardCounts: getConfigCardCounts(),
+    handTemplate: HAND_TEMPLATE,
+  });
+  pendingIdx = null;
+  pendingValue = null;
+  pendingHas5N = null;
+  setWarn('');
+  setReco('Reset. Click your active hand card, then click a board cell to flip.');
+  snapshotStack = [];
+  doDeduction();
+  render();
+}
+
+function applyConfig() {
+  resetGame();
+}
+
+function computeAutoHas5N(idx) {
+  const neighbors = E.getNeighbors(idx, state.W, state.H);
+  for (const n of neighbors) {
+    const c = state.board[n];
+    if (c.state !== 'unknown' && c.value === 5) return true;
+  }
+  for (const n of neighbors) {
+    const c = state.board[n];
+    if (c.state === 'unknown' && c.must5) return true;
+  }
+  let anyAmbiguous = false;
+  for (const n of neighbors) {
+    const c = state.board[n];
+    if (c.state === 'unknown' && !c.safe && !c.must5) { anyAmbiguous = true; break; }
+  }
+  if (!anyAmbiguous) return false;
+  return null;
+}
+
+function computeAutoTrap(idx) {
+  const neighbors = E.getNeighbors(idx, state.W, state.H);
+  for (const n of neighbors) {
+    const c = state.board[n];
+    if (c.state === 'unknown' && c.must5) return true;
+  }
+  for (const n of neighbors) {
+    const c = state.board[n];
+    if (c.state === 'unknown' && !c.safe) return null;
+  }
+  return false;
+}
+
+function onCellClick(idx) {
+  if (state.gameOver) return;
+  const cell = state.board[idx];
+  if (cell.state === 'captured') return;
+  const ac = activeCard();
+  if (!ac || ac.used) { setReco('No active hand card. Click an unused hand card first.'); return; }
+
+  const isFlip = cell.state === 'unknown';
+  const handVal = ac.value;
+
+  if (!isFlip) {
+    const trapApplies = handVal === 5 && cell.value !== 5 && E.canBeat(handVal, cell.value) === 'win';
+    if (!trapApplies) {
+      pushSnapshot();
+      const r = E.applyCapture(state, idx, false);
+      setRecoForOutcome(r.outcome, handVal, idx, cell.value, r.bonusRows);
+      doDeduction();
+      render();
+      return;
+    }
+    const autoTrap = computeAutoTrap(idx);
+    if (autoTrap !== null) {
+      pushSnapshot();
+      const r = E.applyCapture(state, idx, autoTrap);
+      setRecoForOutcome(r.outcome, handVal, idx, cell.value, r.bonusRows);
+      doDeduction();
+      render();
+      const note = autoTrap
+        ? ' (auto: trap fires — deduced hidden 5 adjacent)'
+        : ' (auto: no trap — all face-down neighbors proved safe)';
+      setReco(document.getElementById('reco').textContent + note);
+      return;
+    }
+    pendingIdx = idx;
+    pendingMode = 'capture';
+    pendingValue = cell.value;
+    pendingHas5N = cell.has5N;
+    pendingTrap = null;
+    document.querySelectorAll('[data-t]').forEach(b => b.classList.remove('selected'));
+    document.getElementById('valueLabel').style.display = 'none';
+    document.getElementById('valueRow').style.display = 'none';
+    document.getElementById('has5nLabel').style.display = 'none';
+    document.getElementById('has5nRow').style.display = 'none';
+    document.getElementById('trapLabel').style.display = 'block';
+    document.getElementById('trapRow').style.display = 'flex';
+    document.getElementById('pickerTitle').textContent = `Capture at ${rcLabel(idx)} (active=${handVal}) — record trap`;
+    document.getElementById('pickerOverlay').classList.add('visible');
+    return;
+  }
+
+  pendingIdx = idx;
+  pendingMode = 'flip';
+  pendingValue = null;
+  pendingTrap = null;
+
+  const autoHas5N = computeAutoHas5N(idx);
+  pendingHas5N = autoHas5N;
+  const showHas5N = autoHas5N === null;
+
+  document.querySelectorAll('#valueRow .picker-btn').forEach(b => b.classList.remove('selected'));
+  document.querySelectorAll('[data-n]').forEach(b => b.classList.remove('selected'));
+  document.querySelectorAll('[data-t]').forEach(b => b.classList.remove('selected'));
+
+  document.getElementById('valueLabel').style.display = 'block';
+  document.getElementById('valueRow').style.display = 'flex';
+  document.getElementById('has5nLabel').style.display = showHas5N ? 'block' : 'none';
+  document.getElementById('has5nRow').style.display = showHas5N ? 'flex' : 'none';
+  document.getElementById('trapLabel').style.display = 'none';
+  document.getElementById('trapRow').style.display = 'none';
+
+  let titleSuffix = '';
+  if (!showHas5N) titleSuffix = ` (has5N auto = ${autoHas5N ? '⚠ Yes' : '✓ No'})`;
+  document.getElementById('pickerTitle').textContent = `Flip at ${rcLabel(idx)} (active=${handVal})${titleSuffix}`;
+  document.getElementById('pickerOverlay').classList.add('visible');
+}
+
+function pickV(v) {
+  pendingValue = v;
+  document.querySelectorAll('#valueRow .picker-btn').forEach(b => {
+    b.classList.toggle('selected', b.dataset.v === String(v));
+  });
+  const ac = activeCard();
+  let showTrap = false;
+  if (ac && ac.value === 5 && [1, 2, 3, 4].includes(v)) {
+    const autoTrap = computeAutoTrap(pendingIdx);
+    if (autoTrap !== null) {
+      pendingTrap = autoTrap;
+      showTrap = false;
+    } else {
+      pendingTrap = null;
+      showTrap = true;
+    }
+  } else {
+    pendingTrap = false;
+  }
+  document.getElementById('trapLabel').style.display = showTrap ? 'block' : 'none';
+  document.getElementById('trapRow').style.display = showTrap ? 'flex' : 'none';
+}
+
+function pickN(yes) {
+  pendingHas5N = yes;
+  document.querySelectorAll('[data-n]').forEach(b => {
+    b.classList.toggle('selected', (b.dataset.n === 'yes') === yes);
+  });
+}
+
+function pickT(triggered) {
+  pendingTrap = triggered;
+  document.querySelectorAll('[data-t]').forEach(b => {
+    b.classList.toggle('selected', (b.dataset.t === 'yes') === triggered);
+  });
+}
+
+function cancelPick() {
+  document.getElementById('pickerOverlay').classList.remove('visible');
+  pendingIdx = null;
+}
+
+function confirmPick() {
+  const ac = activeCard();
+  if (pendingMode === 'flip') {
+    if (pendingValue === null) { alert('Pick the revealed value.'); return; }
+    if (pendingHas5N === null) { alert('Pick yes/no for 5-neighbor.'); return; }
+  }
+  const winValue = pendingMode === 'flip' ? pendingValue : state.board[pendingIdx].value;
+  const trapRequired = ac.value === 5 && [1, 2, 3, 4].includes(winValue);
+  if (trapRequired && pendingTrap === null) {
+    alert('Pick yes/no for 5-trap.'); return;
+  }
+  if (pendingMode === 'flip') {
+    const v = pendingValue;
+    const total = state.cardCounts[v] || 0;
+    const visible = state.board.filter(c => c.value === v && c.state !== 'unknown').length;
+    if (visible >= total) {
+      if (!confirm(`Already at max number of ${v}s (${total}). Continue anyway?`)) return;
+    }
+  }
+  document.getElementById('pickerOverlay').classList.remove('visible');
+  const idx = pendingIdx;
+  pendingIdx = null;
+
+  const handVal = ac.value;
+  pushSnapshot();
+  let r;
+  if (pendingMode === 'flip') {
+    r = E.applyFlip(state, idx, pendingValue, pendingHas5N, pendingTrap === true);
+  } else {
+    r = E.applyCapture(state, idx, pendingTrap === true);
+  }
+  const boardVal = state.board[idx].value;
+  setRecoForOutcome(r.outcome, handVal, idx, boardVal, r.bonusRows);
+  doDeduction();
+  render();
+}
+
+function report5Trap() {
+  const ac = activeCard();
+  const handVal = ac && !ac.used ? ac.value : null;
+  if (handVal !== 5) {
+    if (!confirm('Active card is not a 5. Log a 5-trap anyway?')) return;
+  }
+  const cellLabel = prompt('Which cell trapped your 5? Format r,c (e.g. 2,3)');
+  if (!cellLabel) return;
+  const m = cellLabel.match(/(\d+)\D+(\d+)/);
+  if (!m) { setReco('Invalid format. Use r,c.'); return; }
+  const r = parseInt(m[1]) - 1;
+  const c = parseInt(m[2]) - 1;
+  if (r < 0 || r >= state.H || c < 0 || c >= state.W) { setReco('OOB'); return; }
+  const idx = r * state.W + c;
+  if (state.board[idx].state !== 'unknown') { setReco(`${rcLabel(idx)} is not unknown.`); return; }
+  if (E.unknownCountOfValue(state, 5) <= 0) { setReco('No hidden 5s left per config.'); return; }
+
+  pushSnapshot();
+  state.board[idx].value = 5;
+  state.board[idx].state = 'captured';
+
+  const fiveIdx = state.hand.findIndex(h => h.value === 5 && !h.used);
+  if (fiveIdx >= 0) {
+    state.hand[fiveIdx].used = true;
+    if (state.activeIdx === fiveIdx) E.advanceActive(state);
+  }
+  setReco(`⚠ 5-trap logged at ${rcLabel(idx)}. Your 5 consumed; hidden 5 removed.`);
+  doDeduction();
+  render();
+}
+
+function formatPct(p) {
+  if (p <= 0) return '0';
+  const pct = p * 100;
+  if (pct >= 99.95) return '100';
+  if (pct < 1) return pct.toFixed(1).replace(/\.?0+$/, '');
+  return pct.toFixed(0);
+}
+
+// Cool-blue → magenta gradient based on P(5). Pure red reserved for MUST5.
+// Piecewise curve so that the jump from baseline (~12%) to constraint-elevated
+// (~36%) is visually obvious — the linear version was too timid.
+function heatmapColor(p5) {
+  const t = Math.min(1, Math.max(0, p5));
+  let h, s, l;
+  if (t < 0.15) {
+    // Cool blue plateau for baseline / sub-baseline cells.
+    h = 220; s = 40; l = 28;
+  } else if (t < 0.5) {
+    // Blue → purple ramp where most constraint members live.
+    const u = (t - 0.15) / 0.35;
+    h = 220 + 60 * u;
+    s = 44 + 26 * u;
+    l = 28 - 4 * u;
+  } else {
+    // Purple → magenta for high-confidence candidates.
+    const u = (t - 0.5) / 0.5;
+    h = 280 + 35 * u;
+    s = 70 + 10 * u;
+    l = 24 - 2 * u;
+  }
+  return `hsl(${h}, ${s}%, ${l}%)`;
+}
+
+// Cells that are face-down neighbors of an unsatisfied has5N=true reveal — the
+// "≥ 1 of these is a 5" candidates. Flagging them with a border makes the
+// constraint group obvious even before the heatmap saturates.
+function buildConstraintCandidates() {
+  const set = new Set();
+  const total = state.W * state.H;
+  for (let i = 0; i < total; i++) {
+    const cell = state.board[i];
+    if (cell.state === 'unknown' || cell.has5N !== true) continue;
+    const neighbors = E.getNeighbors(i, state.W, state.H);
+    const satisfied = cell.trappedAdj || neighbors.some(n =>
+      state.board[n].state !== 'unknown' && state.board[n].value === 5
+    );
+    if (satisfied) continue;
+    for (const n of neighbors) {
+      const nc = state.board[n];
+      if (nc.state === 'unknown' && !nc.safe) set.add(n);
+    }
+  }
+  return set;
+}
+
+function render() {
+  // Hand
+  const handDiv = document.getElementById('hand');
+  handDiv.innerHTML = '';
+  state.hand.forEach((c, i) => {
+    const el = document.createElement('div');
+    el.className = 'hand-card';
+    if (c.used) el.classList.add('used');
+    if (i === state.activeIdx && !c.used) el.classList.add('active');
+    el.textContent = c.value;
+    el.onclick = () => { if (!c.used) { state.activeIdx = i; render(); } };
+    handDiv.appendChild(el);
+  });
+
+  // Board
+  const boardDiv = document.getElementById('board');
+  boardDiv.innerHTML = '';
+  const total = state.W * state.H;
+  const VALUES = [1, 2, 3, 4, 5, 'K'];
+  const candidateSet = buildConstraintCandidates();
+  const _ac = state.hand[state.activeIdx];
+  const activeHandVal = (_ac && !_ac.used) ? _ac.value : null;
+
+  state.board.forEach((cell, i) => {
+    const el = document.createElement('div');
+    el.className = 'cell';
+
+    const coord = document.createElement('div');
+    coord.className = 'coord';
+    coord.textContent = rcLabel(i);
+    el.appendChild(coord);
+
+    if (cell.state === 'unknown') {
+      el.classList.add('unknown');
+
+      if (cell.must5) {
+        // Definite 5 — collapse the distribution into a single bold "5" marker.
+        el.classList.add('must5');
+        const big = document.createElement('div');
+        big.className = 'must5-big';
+        big.textContent = '5';
+        el.appendChild(big);
+      } else {
+        if (cell.safe) {
+          el.classList.add('safe');
+        } else if (cell.p5 != null && cell.p5 > 0) {
+          // Possible-5 heatmap — cool blue at low P(5), warmer (blue → magenta)
+          // as the cell becomes a stronger 5 candidate. Pure red is reserved
+          // for MUST5, so a neighbor of has5N=true visibly heats up vs an
+          // unconstrained cell at baseline.
+          el.style.backgroundColor = heatmapColor(cell.p5);
+        }
+        // Mark "≥1 of these is a 5" constraint membership with an explicit
+        // border. Independent of P(5) value so the group is spottable instantly.
+        if (candidateSet.has(i)) el.classList.add('candidate');
+
+        const dist = E.cellValueDistribution(state, i);
+        const distDiv = document.createElement('div');
+        distDiv.className = 'dist';
+
+        let topVal = null, topP = -1, secondP = -1;
+        for (const v of VALUES) {
+          const p = dist[v];
+          if (p > topP) { secondP = topP; topP = p; topVal = v; }
+          else if (p > secondP) { secondP = p; }
+        }
+        const strictTop = topP > 0 && topP - secondP > 0.001;
+
+        for (const v of VALUES) {
+          const row = document.createElement('div');
+          row.className = 'dist-row';
+          const p = dist[v];
+          if (p <= 0) row.classList.add('zero');
+          if (v === 5) row.classList.add('is5');
+          if (v === 'K') row.classList.add('isK');
+          if (strictTop && v === topVal) row.classList.add('top');
+          row.innerHTML = `<span class="v">${v}</span><span class="p">${formatPct(p)}%</span>`;
+          distDiv.appendChild(row);
+        }
+        el.appendChild(distDiv);
+      }
+    } else {
+      el.classList.add(cell.state);
+      if (cell.has5N === true) el.classList.add('has5n');
+      else if (cell.has5N === false) el.classList.add('no5n');
+      const main = document.createElement('div');
+      main.className = 'main-val';
+      main.textContent = cell.value;
+      el.appendChild(main);
+      if (cell.has5N !== null) {
+        const mk = document.createElement('div');
+        mk.className = 'has5n-mark';
+        mk.textContent = cell.has5N ? '⚠' : '✓';
+        el.appendChild(mk);
+      }
+      // Active-card outcome on revealed cells — the high-signal endgame view.
+      if (cell.state === 'revealed' && activeHandVal !== null) {
+        const out = E.canBeat(activeHandVal, cell.value);
+        if (out === 'win-king') el.classList.add('can-win-king');
+        else if (out === 'win') el.classList.add('can-win');
+        else if (out === 'tie') el.classList.add('can-tie');
+        else el.classList.add('can-lose');
+        // Trap risk on face-up cells when playing the 5 onto a winnable target.
+        if (activeHandVal === 5 && out === 'win' && cell.trapRisk != null) {
+          const badge = document.createElement('div');
+          const tr = cell.trapRisk;
+          if (tr > 0) {
+            badge.className = 'trap-badge danger';
+            badge.textContent = `⚠ ${Math.round(tr * 100)}%`;
+          } else {
+            badge.className = 'trap-badge safe';
+            badge.textContent = '✓';
+          }
+          el.appendChild(badge);
+        }
+      }
+    }
+
+    el.onclick = () => onCellClick(i);
+    boardDiv.appendChild(el);
+  });
+
+  // Stats
+  document.getElementById('score').textContent = state.score;
+  const t = tierFor(state.score);
+  const tEl = document.getElementById('tier');
+  tEl.textContent = `${t.name} (${state.score})`;
+  tEl.className = t.cls;
+
+  const remParts = [];
+  for (const v of [1,2,3,4,5,'K']) {
+    const left = E.unknownCountOfValue(state, v);
+    if (left > 0) remParts.push(`${v}×${left}`);
+  }
+  document.getElementById('remaining').textContent = remParts.length ? remParts.join(' ') : 'none';
+
+  const deduced5s = state.board.filter(c => c.state === 'unknown' && c.must5).length;
+  const remFives = E.unknownCountOfValue(state, 5);
+  document.getElementById('hidden5').textContent = `${remFives - deduced5s} unlocated, ${deduced5s} deduced`;
+  document.getElementById('placements').textContent = lastValidPlacementsCount;
+
+  // Active 5-constraints panel
+  const cList = document.getElementById('constraintList');
+  const constraintLines = [];
+  for (let i = 0; i < total; i++) {
+    const cell = state.board[i];
+    if (cell.state === 'unknown' || cell.has5N !== true) continue;
+    const neighbors = E.getNeighbors(i, state.W, state.H);
+    const knownFive = neighbors.some(n =>
+      state.board[n].state !== 'unknown' && state.board[n].value === 5
+    );
+    if (knownFive) continue;
+    const candidates = neighbors.filter(n =>
+      state.board[n].state === 'unknown' && !state.board[n].safe
+    );
+    if (candidates.length === 0) continue;
+    const cellsStr = candidates.map(n => rcLabel(n)).join(', ');
+    constraintLines.push(`<strong>${rcLabel(i)}</strong> ⚠ → at least one 5 in: <span style="color:#ffb0b0">${cellsStr}</span>`);
+  }
+  cList.innerHTML = constraintLines.length ? constraintLines.join('<br>') : '<em>None active.</em>';
+}
+
+// Boot
+const verSpan = document.getElementById('engineVer');
+verSpan.textContent = E.VERSION || '(undefined — engine not loaded?)';
+if (E.VERSION !== EXPECTED_VERSION) {
+  verSpan.style.color = '#ff6b6b';
+  verSpan.textContent += ` (expected ${EXPECTED_VERSION} — hard-reload Ctrl+Shift+R)`;
+}
+resetGame();
+</script>
+</body>
+</html>
